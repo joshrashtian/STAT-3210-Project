@@ -4,9 +4,13 @@ import sys
 from pathlib import Path
 
 import pandas as pd
-
+import numpy as np
+import statsmodels.formula.api as smf
+from statsmodels.stats.anova import anova_lm
+from statsmodels.stats.multicomp import pairwise_tukeyhsd
 import parameters
 
+WARMUP = 5
 
 def run(cmd: list[str]) -> str:
     return subprocess.run(
@@ -51,29 +55,43 @@ def main():
     ]
 
     print("running functions...")
-    rows = []
-    for _ in range(parameters.REPEATS):
-        random.shuffle(jobs)  # keep run order from biasing any one language
 
-        for lang, cmd, file in jobs:
-            path = Path("text_files") / file
-            if not path.exists():
-                print(f"error: {path} does not exist")
-                continue
-
-            output = run(cmd + [str(path), str(parameters.ITERATIONS)])
-            size, times_ns = parse_output(lang, output)
-
-            for trial, ns in enumerate(times_ns):
-                rows.append(
-                    {"language": lang, "size": size, "trial": trial, "time_ns": ns}
-                )
+    rows, run_id = [], 0
+    for rep in range(parameters.REPEATS):
+            random.shuffle(jobs)
+            for lang, cmd, file in jobs:
+                path = Path("text_files") / file
+                actual = path.stat().st_size
+                output = run(cmd + [str(path), str(parameters.ITERATIONS)])
+                size, times_ns = parse_output(lang, output)
+                if size != actual:
+                    print(f"warning: {lang} reported {size} B for {file}, actual {actual} B")
+                for trial, ns in enumerate(times_ns):
+                    rows.append({
+                        "run": run_id, "rep": rep, "language": lang,
+                        "file": file, "size": actual,
+                        "trial": trial, "time_ns": ns,
+                    })
+                run_id += 1
 
     df = pd.DataFrame(rows)
     df["time_us"] = df["time_ns"] / 1e3
+    df.to_csv("results.csv", index=False)  # keep raw trials
 
-    print(df.groupby(["language", "size"])["time_us"].describe().round(2))
-    df.to_csv("results.csv", index=False)
+    # one observation per process run -> independent units
+    runs = (df[df["trial"] >= WARMUP].groupby(["run", "language", "file", "size"], as_index=False)["time_us"].median())
+    runs["log_time"] = np.log(runs["time_us"])
+    runs.to_csv("results_by_run.csv", index=False)
+
+    print(runs.groupby(["language", "size"])["time_us"].describe().round(2))
+
+    model = smf.ols("log_time ~ C(language) * C(size)", data=runs).fit()
+    print("\nTwo-way ANOVA on log(median time per run):")
+    print(anova_lm(model, typ=2).round(4))
+
+    for size, g in runs.groupby("size"):
+           print(f"\nTukey HSD, size={size} B:")
+           print(pairwise_tukeyhsd(g["log_time"], g["language"]))
 
 
 if __name__ == "__main__":

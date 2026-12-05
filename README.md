@@ -16,3 +16,4 @@ parse count
 ```
 
 With that flow in mind, some languages have more libraries than others, or need more imports. Due to that and us measuring raw time, we used a timer in each langauge. Go took 2 lines to solve this, while C required a helper function.
+
